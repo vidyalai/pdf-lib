@@ -1,6 +1,7 @@
 import fs from 'fs';
 import {
   decodePDFRawStream,
+  EncryptedPDFError,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -112,5 +113,33 @@ describe(`PDFSecurity`, () => {
     const bytes = fs.readFileSync('assets/pdfs/encrypted_rc4_40.pdf');
     const pdfDoc = await PDFDocument.load(bytes, { password: 'pw' });
     expect(pdfDoc.getPageCount()).toBe(1);
+  });
+
+  for (const pdfVersion of [undefined, '1.7ext3']) {
+    it(`opens documents that only have an owner password (${pdfVersion})`, async () => {
+      const pdfDoc = await createDoc();
+      await pdfDoc.encrypt({
+        ownerPassword: 'owner',
+        userPassword: '',
+        pdfVersion,
+      });
+      const bytes = await pdfDoc.save();
+
+      const loaded = await PDFDocument.load(bytes);
+      expect(loaded.isEncrypted).toBe(false);
+      expectIntact(loaded);
+
+      const ignored = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      expect(ignored.isEncrypted).toBe(true);
+    });
+  }
+
+  it(`still refuses documents that need a password`, async () => {
+    const pdfDoc = await createDoc();
+    await pdfDoc.encrypt({ userPassword: password });
+    const bytes = await pdfDoc.save();
+    await expect(PDFDocument.load(bytes)).rejects.toThrow(
+      new EncryptedPDFError(),
+    );
   });
 });

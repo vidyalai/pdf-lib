@@ -1,6 +1,7 @@
 import PDFArray from './objects/PDFArray';
 import PDFDict from './objects/PDFDict';
 import PDFName from './objects/PDFName';
+import PDFNull from './objects/PDFNull';
 import PDFObject from './objects/PDFObject';
 import PDFRef from './objects/PDFRef';
 import PDFStream from './objects/PDFStream';
@@ -27,18 +28,32 @@ import PDFPageLeaf from './structures/PDFPageLeaf';
  * (or structures build from them) can contain indirect references to other
  * objects. Copying a PDFObject that is not a dictionary, array, or stream is
  * supported, but is equivalent to cloning it.
+ *
+ * Pages can reference other pages, for example through links. By default those
+ * pages are copied too. Pass `pageRefs`, a map from the src ref to the dest ref
+ * of each page being copied, to leave all other pages out: references to them
+ * become null, and links to them are removed.
  */
 class PDFObjectCopier {
-  static for = (src: PDFContext, dest: PDFContext) =>
-    new PDFObjectCopier(src, dest);
+  static for = (
+    src: PDFContext,
+    dest: PDFContext,
+    pageRefs?: Map<PDFRef, PDFRef>,
+  ) => new PDFObjectCopier(src, dest, pageRefs);
 
   private readonly src: PDFContext;
   private readonly dest: PDFContext;
+  private readonly pageRefs?: Map<PDFRef, PDFRef>;
   private readonly traversedObjects = new Map<PDFObject, PDFObject>();
 
-  private constructor(src: PDFContext, dest: PDFContext) {
+  private constructor(
+    src: PDFContext,
+    dest: PDFContext,
+    pageRefs?: Map<PDFRef, PDFRef>,
+  ) {
     this.src = src;
     this.dest = dest;
+    this.pageRefs = pageRefs;
   }
 
   // prettier-ignore
@@ -67,6 +82,12 @@ class PDFObjectCopier {
     // Remove the parent reference to prevent the whole donor document's page
     // tree from being copied when we only need a single page.
     clonedPage.delete(PDFName.of('Parent'));
+
+    const annots = this.src.lookup(clonedPage.get(PDFName.of('Annots')));
+    if (this.pageRefs && annots instanceof PDFArray) {
+      const kept = annots.asArray().filter((a) => !this.linksToOmittedPage(a));
+      clonedPage.set(PDFName.of('Annots'), this.src.obj(kept));
+    }
 
     return this.copyPDFDict(clonedPage) as PDFPageLeaf;
   };
@@ -122,7 +143,35 @@ class PDFObjectCopier {
     return clonedStream;
   };
 
-  private copyPDFIndirectObject = (ref: PDFRef): PDFRef => {
+  private isOmittedPage = (object?: PDFObject): boolean =>
+    !!this.pageRefs &&
+    object instanceof PDFRef &&
+    !this.pageRefs.has(object) &&
+    this.src.lookup(object) instanceof PDFPageLeaf;
+
+  private linksToOmittedPage = (object: PDFObject): boolean => {
+    const annot = this.src.lookup(object);
+    if (!(annot instanceof PDFDict)) return false;
+    if (annot.lookup(PDFName.of('Subtype')) !== PDFName.of('Link'))
+      return false;
+
+    const action = annot.lookup(PDFName.of('A'));
+    const dest =
+      action instanceof PDFDict
+        ? action.lookup(PDFName.of('D'))
+        : annot.lookup(PDFName.of('Dest'));
+    return (
+      dest instanceof PDFArray &&
+      dest.size() > 0 &&
+      this.isOmittedPage(dest.get(0))
+    );
+  };
+
+  private copyPDFIndirectObject = (ref: PDFRef): PDFRef | typeof PDFNull => {
+    const pageRef = this.pageRefs?.get(ref);
+    if (pageRef) return pageRef;
+    if (this.isOmittedPage(ref)) return PDFNull;
+
     const alreadyMapped = this.traversedObjects.has(ref);
 
     if (!alreadyMapped) {

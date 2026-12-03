@@ -1460,6 +1460,8 @@ const isEncrypted = doc.isEncrypted;
 // If isEncrypted is true, you know the you need to ask the user for the password.
 ```
 
+Without `ignoreEncryption`, documents that open without a password (they only restrict printing, copying, etc.) are decrypted automatically. Documents that need a password throw an `EncryptedPDFError`.
+
 If you know the password of the document, or if it was provided by the user, you can now open the document with it:
 
 ```js

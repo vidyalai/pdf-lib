@@ -157,21 +157,27 @@ export default class PDFDocument {
     ).parseDocument();
     if (
       !!context.lookup(context.trailerInfo.Encrypt) &&
-      password !== undefined
+      (password !== undefined || !ignoreEncryption)
     ) {
       // Decrypt
-      const fileIds = context.lookup(context.trailerInfo.ID, PDFArray);
-      const encryptDict = context.lookup(context.trailerInfo.Encrypt, PDFDict);
+      let cipherFactory: CipherTransformFactory;
+      try {
+        const fileIds = context.lookup(context.trailerInfo.ID, PDFArray);
+        cipherFactory = new CipherTransformFactory(
+          context.lookup(context.trailerInfo.Encrypt, PDFDict),
+          (fileIds.get(0) as PDFHexString).asBytes(),
+          // PDFs that only have an owner password open with an empty password
+          password ?? '',
+        );
+      } catch (error) {
+        throw password === undefined ? new EncryptedPDFError() : error;
+      }
       const decryptedContext = await PDFParser.forBytesWithOptions(
         bytes,
         parseSpeed,
         throwOnInvalidObject,
         capNumbers,
-        new CipherTransformFactory(
-          encryptDict,
-          (fileIds.get(0) as PDFHexString).asBytes(),
-          password,
-        ),
+        cipherFactory,
       ).parseDocument();
       return new PDFDocument(decryptedContext, true, updateMetadata);
     } else {
@@ -782,6 +788,10 @@ export default class PDFDocument {
    * pdfDoc.insertPage(0, ninetiethPage)
    * pdfDoc.addPage(firstPage)
    * ```
+   *
+   * Links between pages copied in the same call keep working. Links to any
+   * other page are removed.
+   *
    * @param srcDoc The document from which pages should be copied.
    * @param indices The indices of the pages that should be copied.
    * @returns Resolves with an array of pages copied into this document.
@@ -790,14 +800,20 @@ export default class PDFDocument {
     assertIs(srcDoc, 'srcDoc', [[PDFDocument, 'PDFDocument']]);
     assertIs(indices, 'indices', [Array]);
     await srcDoc.flush();
-    const copier = PDFObjectCopier.for(srcDoc.context, this.context);
     const srcPages = srcDoc.getPages();
+    const refs = indices.map(() => this.context.nextRef());
+    const pageRefs = new Map<PDFRef, PDFRef>();
+    indices.forEach((pageIdx, idx) => {
+      const srcRef = srcPages[pageIdx].ref;
+      if (!pageRefs.has(srcRef)) pageRefs.set(srcRef, refs[idx]);
+    });
+    const copier = PDFObjectCopier.for(srcDoc.context, this.context, pageRefs);
     const copiedPages: PDFPage[] = new Array(indices.length);
     for (let idx = 0, len = indices.length; idx < len; idx++) {
       const srcPage = srcPages[indices[idx]];
       const copiedPage = copier.copy(srcPage.node);
-      const ref = this.context.register(copiedPage);
-      copiedPages[idx] = PDFPage.of(copiedPage, ref, this);
+      this.context.assign(refs[idx], copiedPage);
+      copiedPages[idx] = PDFPage.of(copiedPage, refs[idx], this);
     }
     return copiedPages;
   }
@@ -1278,7 +1294,7 @@ export default class PDFDocument {
     const maybeCopyPage =
       context === this.context
         ? (p: PDFPageLeaf) => p
-        : PDFObjectCopier.for(context, this.context).copy;
+        : PDFObjectCopier.for(context, this.context, new Map()).copy;
 
     const embeddedPages = new Array<PDFEmbeddedPage>(pages.length);
     for (let idx = 0, len = pages.length; idx < len; idx++) {
