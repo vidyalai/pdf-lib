@@ -60,7 +60,7 @@ class PDFStreamWriter extends PDFWriter {
 
     const indirectObjects = this.context.enumerateIndirectObjects();
     for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
-      const indirectObject = indirectObjects[idx];
+      let indirectObject = indirectObjects[idx];
       const [ref, object] = indirectObject;
 
       const shouldNotCompress =
@@ -70,11 +70,10 @@ class PDFStreamWriter extends PDFWriter {
         ref.generationNumber !== 0;
 
       if (shouldNotCompress) {
-        uncompressedObjects.push(indirectObject);
-
-        if (pdfSecurity && object instanceof PDFStream) {
-          this.encrypt(ref, object, pdfSecurity);
+        if (pdfSecurity) {
+          indirectObject = [ref, this.encrypt(ref, object, pdfSecurity)];
         }
+        uncompressedObjects.push(indirectObject);
 
         xrefStream.addUncompressedEntry(ref, size);
         size += this.computeIndirectObjectSize(indirectObject);
@@ -97,14 +96,16 @@ class PDFStreamWriter extends PDFWriter {
       const chunk = compressedObjects[idx];
       const ref = objectStreamRefs[idx];
 
-      const objectStream = PDFObjectStream.withContextAndObjects(
+      let objectStream: PDFObject = PDFObjectStream.withContextAndObjects(
         this.context,
         chunk,
         this.encodeStreams,
       );
 
-      // Encrypt
-      if (pdfSecurity) this.encrypt(ref, objectStream, pdfSecurity);
+      // Strings in an object stream are only encrypted as part of the stream
+      if (pdfSecurity) {
+        objectStream = this.encrypt(ref, objectStream, pdfSecurity);
+      }
 
       xrefStream.addUncompressedEntry(ref, size);
       size += this.computeIndirectObjectSize([ref, objectStream]);

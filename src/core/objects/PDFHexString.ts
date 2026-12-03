@@ -33,8 +33,10 @@ class PDFHexString extends PDFObject {
   }
 
   asBytes(): Uint8Array {
-    // Append a zero if the number of digits is odd. See PDF spec 7.3.4.3
-    const hex = this.value + (this.value.length % 2 === 1 ? '0' : '');
+    // Whitespace between digits is legal and must be ignored, and a zero is
+    // appended if the number of digits is odd. See PDF spec 7.3.4.3
+    const digits = this.value.replace(/[^0-9a-fA-F]/g, '');
+    const hex = digits + (digits.length % 2 === 1 ? '0' : '');
     const hexLength = hex.length;
 
     const bytes = new Uint8Array(hex.length / 2);

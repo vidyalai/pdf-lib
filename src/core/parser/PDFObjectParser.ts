@@ -267,7 +267,10 @@ class PDFObjectParser extends BaseParser {
 
     let contents = this.bytes.slice(start, end);
 
-    if (this.cryptoFactory && ref) {
+    // Cross-reference streams are never encrypted. See PDF spec 7.5.8.2
+    const isXRef = dict.get(PDFName.of('Type')) === PDFName.of('XRef');
+
+    if (this.cryptoFactory && ref && !isXRef) {
       const transform = this.cryptoFactory.createCipherTransform(
         ref.objectNumber,
         ref.generationNumber,

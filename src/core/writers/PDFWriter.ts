@@ -2,14 +2,19 @@ import PDFCrossRefSection from '../document/PDFCrossRefSection';
 import PDFHeader from '../document/PDFHeader';
 import PDFTrailer from '../document/PDFTrailer';
 import PDFTrailerDict from '../document/PDFTrailerDict';
+import PDFArray from '../objects/PDFArray';
 import PDFDict from '../objects/PDFDict';
+import PDFHexString from '../objects/PDFHexString';
+import PDFName from '../objects/PDFName';
 import PDFObject from '../objects/PDFObject';
+import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
 import PDFContext from '../PDFContext';
 import PDFObjectStream from '../structures/PDFObjectStream';
 import CharCodes from '../syntax/CharCodes';
-import { copyStringIntoBuffer, waitForTick } from '../../utils';
+import { copyStringIntoBuffer, Uint8ArrToHex, waitForTick } from '../../utils';
 import PDFStream from '../objects/PDFStream';
+import PDFString from '../objects/PDFString';
 import PDFSecurity, { EncryptFn } from '../security/PDFSecurity';
 
 export interface SerializationInfo {
@@ -126,18 +131,15 @@ class PDFWriter {
     const indirectObjects = this.context.enumerateIndirectObjects();
 
     for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
-      const indirectObject = indirectObjects[idx];
-      const [ref, object] = indirectObject;
+      const [ref, object] = indirectObjects[idx];
       xref.addEntry(ref, size);
 
-      // Only encrypt item that is under PDFStream
-      // Run the content through EncryptFn and update the content
-      // before compute of object size to ensure correct buffer size
-      if (pdfSecurity && object instanceof PDFStream) {
-        this.encrypt(ref, object, pdfSecurity);
+      // Encrypt before computing the size, as encryption changes it
+      if (pdfSecurity) {
+        indirectObjects[idx] = [ref, this.encrypt(ref, object, pdfSecurity)];
       }
 
-      size += this.computeIndirectObjectSize(indirectObject);
+      size += this.computeIndirectObjectSize(indirectObjects[idx]);
       if (this.shouldWaitForTick(1)) await waitForTick();
     }
 
@@ -158,18 +160,55 @@ class PDFWriter {
     return this.parsedObjects % this.objectsPerTick === 0;
   };
 
-  protected encrypt(ref: PDFRef, object: PDFStream, pdfSecurity: PDFSecurity) {
-    const encryptFn: EncryptFn = pdfSecurity.getEncryptFn(
-      ref.objectNumber,
-      ref.generationNumber,
+  /**
+   * Returns an encrypted copy of `object`. The original is left untouched, so
+   * the document can still be edited, copied, or saved again.
+   */
+  protected encrypt(
+    ref: PDFRef,
+    object: PDFObject,
+    pdfSecurity: PDFSecurity,
+  ): PDFObject {
+    // The encryption dictionary itself must stay readable
+    if (ref === this.context.trailerInfo.Encrypt) return object;
+    return this.encryptObject(
+      object,
+      pdfSecurity.getEncryptFn(ref.objectNumber, ref.generationNumber),
     );
+  }
 
-    let toBeEncrypt = object.getContents();
-    if (encryptFn) {
-      toBeEncrypt = new Uint8Array(encryptFn(toBeEncrypt));
-
-      object.updateContent(toBeEncrypt);
+  private encryptObject(object: PDFObject, encryptFn: EncryptFn): PDFObject {
+    if (object instanceof PDFString || object instanceof PDFHexString) {
+      return PDFHexString.of(Uint8ArrToHex(encryptFn(object.asBytes())));
     }
+
+    if (object instanceof PDFStream) {
+      return PDFRawStream.of(
+        this.encryptObject(object.dict, encryptFn) as PDFDict,
+        encryptFn(object.getContents()),
+      );
+    }
+
+    if (object instanceof PDFArray) {
+      const array = PDFArray.withContext(this.context);
+      for (let idx = 0, len = object.size(); idx < len; idx++) {
+        array.push(this.encryptObject(object.get(idx), encryptFn));
+      }
+      return array;
+    }
+
+    if (object instanceof PDFDict) {
+      const dict = PDFDict.withContext(this.context);
+      // The Contents of a signature are exempt. See PDF 2.0 spec 7.6.2
+      const isSignature = object.has(PDFName.of('ByteRange'));
+      for (const [key, value] of object.entries()) {
+        const isExempt = isSignature && key === PDFName.of('Contents');
+        dict.set(key, isExempt ? value : this.encryptObject(value, encryptFn));
+      }
+      return dict;
+    }
+
+    return object;
   }
 }
 

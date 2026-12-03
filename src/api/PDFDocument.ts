@@ -22,6 +22,7 @@ import {
   PDFCatalog,
   PDFContext,
   PDFDict,
+  PDFHeader,
   PDFHexString,
   PDFName,
   PDFObjectCopier,
@@ -179,7 +180,8 @@ export default class PDFDocument {
   }
 
   /**
-   * Instantiate PDF-Security for encryption of file
+   * Encrypt this document when it is saved. Uses AES-128, or AES-256 if
+   * `pdfVersion` is `'1.7ext3'`.
    * @param SecurityOption {@link SecurityOption}
    *  SecurityOption
    * ```javascript
@@ -194,7 +196,11 @@ export default class PDFDocument {
    * @returns void
    */
   async encrypt(options: SecurityOption) {
-    options.pdfVersion = this.context.header.getVersion();
+    // AES needs at least PDF 1.6, so raise the version of older documents
+    if (Number(this.context.header.getVersion()) < 1.6) {
+      this.context.header = PDFHeader.forVersion(1, 7);
+    }
+
     this._id = PDFSecurity.generateFileID(this.getInfoDict());
     const newInfo = this.context.obj([this._id, this._id]);
     this.context.trailerInfo.ID = newInfo;

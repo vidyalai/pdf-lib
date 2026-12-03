@@ -75,7 +75,7 @@ export interface SecurityOption {
    */
   permissions?: UserPermission;
 
-  /** Version of PDF, string of '1.x' */
+  /** Set to '1.7ext3' for AES-256. Anything else uses AES-128 */
   pdfVersion?: string;
 }
 
@@ -89,9 +89,9 @@ interface CF {
   StdCF: StdCF;
 }
 
-type EncDictV = 1 | 2 | 4 | 5;
-type EncDictR = 2 | 3 | 4 | 5;
-type EncKeyBits = 40 | 128 | 256;
+type EncDictV = 4 | 5;
+type EncDictR = 4 | 5;
+type EncKeyBits = 128 | 256;
 
 interface EncDict extends LiteralObject {
   R: EncDictR;
@@ -102,13 +102,11 @@ interface EncDict extends LiteralObject {
   Filter: 'Standard';
 }
 
-export interface EncDictV1V2V4 extends EncDict {
-  // Only when V > 2
-  Length?: number;
-  // Only when V === 4
-  CF?: CF;
-  StmF?: string;
-  StrF?: string;
+export interface EncDictV4 extends EncDict {
+  Length: number;
+  CF: CF;
+  StmF: 'StdCF';
+  StrF: 'StdCF';
 }
 
 export interface EncDictV5 extends EncDict {
@@ -129,7 +127,7 @@ in compliance to the PDF Specification
 class PDFSecurity {
   document: PDFDocument;
   version!: EncDictV;
-  dictionary!: EncDictV5 | EncDictV1V2V4;
+  dictionary!: EncDictV5 | EncDictV4;
   keyBits!: EncKeyBits;
   encryptionKey!: WordArray;
   id!: Uint8Array;
@@ -175,115 +173,59 @@ class PDFSecurity {
   to be plugged into Trailer of the PDF 
   */
   _setupEncryption(options: SecurityOption) {
-    switch (options.pdfVersion) {
-      case '1.4':
-      case '1.5':
-        this.version = 2;
-        break;
-      case '1.6':
-      case '1.7':
-        this.version = 4;
-        break;
-      case '1.7ext3':
-        this.version = 5;
-        break;
-      default:
-        this.version = 1;
-        break;
-    }
-
-    switch (this.version) {
-      case 1:
-      case 2:
-      case 4:
-        this.dictionary = this._setupEncryptionV1V2V4(this.version, options);
-        break;
-      case 5:
-        this.dictionary = this._setupEncryptionV5(options);
-        break;
+    if (options.pdfVersion === '1.7ext3') {
+      this.version = 5;
+      this.dictionary = this._setupEncryptionV5(options);
+    } else {
+      this.version = 4;
+      this.dictionary = this._setupEncryptionV4(options);
     }
   }
 
-  _setupEncryptionV1V2V4(v: EncDictV, options: SecurityOption): EncDictV1V2V4 {
-    const encDict = {
-      Filter: 'Standard',
-    } as EncDictV1V2V4;
+  _setupEncryptionV4(options: SecurityOption): EncDictV4 {
+    this.keyBits = 128;
+    const permissions = getPermissionsR3(options.permissions);
 
-    let r: EncDictR;
-    let permissions: number;
-
-    switch (v) {
-      case 1:
-        r = 2;
-        this.keyBits = 40;
-        permissions = getPermissionsR2(options.permissions);
-        break;
-      case 2:
-        r = 3;
-        this.keyBits = 128;
-        permissions = getPermissionsR3(options.permissions);
-        break;
-      case 4:
-        r = 4;
-        this.keyBits = 128;
-        permissions = getPermissionsR3(options.permissions);
-        break;
-      default:
-        throw new Error('Unknown v value');
-    }
-
-    const paddedUserPassword: WordArray = processPasswordR2R3R4(
-      options.userPassword,
-    );
-    const paddedOwnerPassword: WordArray = options.ownerPassword
-      ? processPasswordR2R3R4(options.ownerPassword)
+    const paddedUserPassword = processPasswordR4(options.userPassword);
+    const paddedOwnerPassword = options.ownerPassword
+      ? processPasswordR4(options.ownerPassword)
       : paddedUserPassword;
 
-    const ownerPasswordEntry: WordArray = getOwnerPasswordR2R3R4(
-      r,
+    const ownerPasswordEntry = getOwnerPasswordR4(
       this.keyBits,
       paddedUserPassword,
       paddedOwnerPassword,
     );
-    this.encryptionKey = getEncryptionKeyR2R3R4(
-      r,
+    this.encryptionKey = getEncryptionKeyR4(
       this.keyBits,
       this.document._id,
       paddedUserPassword,
       ownerPasswordEntry,
       permissions,
     );
-    let userPasswordEntry;
-    if (r === 2) {
-      userPasswordEntry = getUserPasswordR2(this.encryptionKey);
-    } else {
-      userPasswordEntry = getUserPasswordR3R4(
-        this.document._id,
-        this.encryptionKey,
-      );
-    }
+    const userPasswordEntry = getUserPasswordR4(
+      this.document._id,
+      this.encryptionKey,
+    );
 
-    encDict.V = v;
-    if (v >= 2) {
-      encDict.Length = this.keyBits;
-    }
-    if (v === 4) {
-      encDict.CF = {
+    return {
+      Filter: 'Standard',
+      V: 4,
+      Length: this.keyBits,
+      CF: {
         StdCF: {
           AuthEvent: 'DocOpen',
           CFM: 'AESV2',
           Length: this.keyBits / 8,
         },
-      };
-      encDict.StmF = 'StdCF';
-      encDict.StrF = 'StdCF';
-    }
-
-    encDict.R = r;
-    encDict.O = wordArrayToBuffer(ownerPasswordEntry);
-    encDict.U = wordArrayToBuffer(userPasswordEntry);
-    encDict.P = permissions;
-    return encDict;
+      },
+      StmF: 'StdCF',
+      StrF: 'StdCF',
+      R: 4,
+      O: wordArrayToBuffer(ownerPasswordEntry),
+      U: wordArrayToBuffer(userPasswordEntry),
+      P: permissions,
+    };
   }
 
   _setupEncryptionV5(options: SecurityOption): EncDictV5 {
@@ -357,97 +299,47 @@ class PDFSecurity {
     return encDict;
   }
 
-  getEncryptFn(obj: number, gen: number) {
-    let digest: WordArray;
-    if (this.version < 5) {
-      digest = this.encryptionKey
-        .clone()
-        .concat(
-          CryptoJS.lib.WordArray.create(
-            [
-              ((obj & 0xff) << 24) |
-                ((obj & 0xff00) << 8) |
-                ((obj >> 8) & 0xff00) |
-                (gen & 0xff),
-              (gen & 0xff00) << 16,
-            ],
-            5,
-          ),
-        );
-    }
-
-    if (this.version === 1 || this.version === 2) {
-      let key = CryptoJS.MD5(digest);
-      key.sigBytes = Math.min(16, this.keyBits / 8 + 5);
-      return (buffer: Uint8Array) =>
-        wordArrayToBuffer(
-          CryptoJS.RC4.encrypt(
-            CryptoJS.lib.WordArray.create(buffer as unknown as number[]),
-            key,
-          ).ciphertext,
-        );
-    }
-
-    let key: WordArray;
+  getEncryptFn(obj: number, gen: number): EncryptFn {
+    let key = this.encryptionKey;
     if (this.version === 4) {
       key = CryptoJS.MD5(
-        digest.concat(CryptoJS.lib.WordArray.create([0x73416c54], 4)),
-      );
-    } else {
-      key = this.encryptionKey;
-    }
-
-    const iv = PDFSecurity.generateRandomWordArray(16);
-    const options = {
-      mode: CryptoJS.mode.CBC,
-      padding: CryptoJS.pad.Pkcs7,
-      iv,
-    };
-
-    return (buffer: Uint8Array) =>
-      wordArrayToBuffer(
-        iv
+        this.encryptionKey
           .clone()
           .concat(
-            CryptoJS.AES.encrypt(
-              CryptoJS.lib.WordArray.create(buffer as unknown as number[]),
-              key,
-              options,
-            ).ciphertext,
-          ),
+            CryptoJS.lib.WordArray.create(
+              [
+                ((obj & 0xff) << 24) |
+                  ((obj & 0xff00) << 8) |
+                  ((obj >> 8) & 0xff00) |
+                  (gen & 0xff),
+                (gen & 0xff00) << 16,
+              ],
+              5,
+            ),
+          )
+          .concat(CryptoJS.lib.WordArray.create([0x73416c54], 4)),
       );
+    }
+
+    return (buffer: Uint8Array) => {
+      // An object can hold several strings, and each one needs its own IV
+      const iv = PDFSecurity.generateRandomWordArray(16);
+      const { ciphertext } = CryptoJS.AES.encrypt(
+        CryptoJS.lib.WordArray.create(buffer as unknown as number[]),
+        key,
+        { mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7, iv },
+      );
+      const encrypted = new Uint8Array(16 + ciphertext.sigBytes);
+      encrypted.set(wordArrayToBuffer(iv));
+      encrypted.set(wordArrayToBuffer(ciphertext), 16);
+      return encrypted;
+    };
   }
 }
 
 /**
  * Get Permission Flag for use Encryption Dictionary (Key: P)
- * For Security Handler revision 2
- *
- * Only bit position 3,4,5,6,9,10,11 and 12 is meaningful
- * Refer Table 22 - User access permission
- * @param  {permissionObject} {@link UserPermission}
- * @returns number - Representing unsigned 32-bit integer
- */
-const getPermissionsR2 = (permissionObject: UserPermission = {}) => {
-  let permissions = 0xffffffc0 >> 0;
-  if (permissionObject.printing) {
-    permissions |= 0b000000000100;
-  }
-  if (permissionObject.modifying) {
-    permissions |= 0b000000001000;
-  }
-  if (permissionObject.copying) {
-    permissions |= 0b000000010000;
-  }
-  if (permissionObject.annotating) {
-    permissions |= 0b000000100000;
-  }
-  return permissions;
-};
-
-/**
- * Get Permission Flag for use Encryption Dictionary (Key: P)
- * For Security Handler revision 2
+ * For Security Handler revision >= 3
  *
  * Only bit position 3,4,5,6,9,10,11 and 12 is meaningful
  * Refer Table 22 - User access permission
@@ -483,16 +375,13 @@ const getPermissionsR3 = (permissionObject: UserPermission = {}) => {
   return permissions;
 };
 
-const getUserPasswordR2 = (encryptionKey: CryptoJS.lib.WordArray) =>
-  CryptoJS.RC4.encrypt(processPasswordR2R3R4(), encryptionKey).ciphertext;
-
-const getUserPasswordR3R4 = (
+const getUserPasswordR4 = (
   documentId: Uint8Array,
   encryptionKey: WordArray,
 ) => {
   const key = encryptionKey.clone();
   let cipher = CryptoJS.MD5(
-    processPasswordR2R3R4().concat(
+    processPasswordR4().concat(
       CryptoJS.lib.WordArray.create(documentId as unknown as number[]),
     ),
   );
@@ -509,23 +398,20 @@ const getUserPasswordR3R4 = (
   );
 };
 
-const getOwnerPasswordR2R3R4 = (
-  r: EncDictR,
+const getOwnerPasswordR4 = (
   keyBits: EncKeyBits,
   paddedUserPassword: WordArray,
   paddedOwnerPassword: WordArray,
 ): CryptoJS.lib.WordArray => {
   let digest = paddedOwnerPassword;
-  let round = r >= 3 ? 51 : 1;
-  for (let i = 0; i < round; i++) {
+  for (let i = 0; i < 51; i++) {
     digest = CryptoJS.MD5(digest);
   }
 
   const key = digest.clone();
   key.sigBytes = keyBits / 8;
   let cipher = paddedUserPassword;
-  round = r >= 3 ? 20 : 1;
-  for (let i = 0; i < round; i++) {
+  for (let i = 0; i < 20; i++) {
     const xorRound = Math.ceil(key.sigBytes / 4);
     for (let j = 0; j < xorRound; j++) {
       key.words[j] = digest.words[j] ^ (i | (i << 8) | (i << 16) | (i << 24));
@@ -535,8 +421,7 @@ const getOwnerPasswordR2R3R4 = (
   return cipher;
 };
 
-const getEncryptionKeyR2R3R4 = (
-  r: EncDictR,
+const getEncryptionKeyR4 = (
   keyBits: EncKeyBits,
   documentId: Uint8Array,
   paddedUserPassword: WordArray,
@@ -548,8 +433,7 @@ const getEncryptionKeyR2R3R4 = (
     .concat(ownerPasswordEntry)
     .concat(CryptoJS.lib.WordArray.create([lsbFirstWord(permissions)], 4))
     .concat(CryptoJS.lib.WordArray.create(documentId as unknown as number[]));
-  const round = r >= 3 ? 51 : 1;
-  for (let i = 0; i < round; i++) {
+  for (let i = 0; i < 51; i++) {
     key = CryptoJS.MD5(key);
     key.sigBytes = keyBits / 8;
   }
@@ -640,7 +524,7 @@ const getEncryptedPermissionsR5 = (
   return CryptoJS.AES.encrypt(cipher, encryptionKey, options).ciphertext;
 };
 
-const processPasswordR2R3R4 = (password = '') => {
+const processPasswordR4 = (password = '') => {
   const out = Buffer.alloc(32);
   const length = password.length;
   let index = 0;
@@ -678,13 +562,11 @@ const lsbFirstWord = (data: number): number =>
   ((data >> 24) & 0xff);
 
 const wordArrayToBuffer = (wordArray: WordArray): Uint8Array => {
-  const byteArray = [];
-  for (let i = 0; i < wordArray.sigBytes; i++) {
-    byteArray.push(
-      (wordArray.words[Math.floor(i / 4)] >> (8 * (3 - (i % 4)))) & 0xff,
-    );
+  const bytes = new Uint8Array(wordArray.sigBytes);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = wordArray.words[i >> 2] >> (8 * (3 - (i % 4)));
   }
-  return Buffer.from(byteArray);
+  return bytes;
 };
 
 /* 
