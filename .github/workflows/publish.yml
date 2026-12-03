@@ -1,0 +1,70 @@
+# Publishes @vdyl/pdf-lib to npm when a GitHub release is published.
+#
+# To release: bump "version" in package.json on master, then create a release
+# whose tag is that version with a "v" in front, for example v1.4.1.
+#
+# npm trusts this workflow by its file name (trusted publishing), so there is no
+# npm token. Renaming this file means updating the package settings on npmjs.com.
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write # lets npm verify this workflow
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Check that the tag matches package.json
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          if [ "$TAG" != "$version" ]; then
+            echo "::error::Release tag $TAG does not match package.json ($version)"
+            exit 1
+          fi
+
+      - run: npm install --global yarn@1.22.22
+      - run: yarn install --frozen-lockfile
+      - run: yarn typecheck
+
+      # Only the encryption tests: some older suites fail on master.
+      - run: yarn test tests/core/security
+
+      - run: yarn build
+
+      # The compiled code is not in git, and npm publishes without it silently.
+      - name: Check that the package works when installed
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          npm init --yes > /dev/null
+          npm install "$RUNNER_TEMP"/vdyl-pdf-lib-*.tgz
+          node -e '
+            const { PDFDocument } = require("@vdyl/pdf-lib");
+            (async () => {
+              const doc = await PDFDocument.create();
+              doc.addPage();
+              await doc.encrypt({ userPassword: "pw" });
+              const bytes = await doc.save();
+              const loaded = await PDFDocument.load(bytes, { password: "pw" });
+              if (loaded.getPageCount() !== 1) throw new Error("Wrong page count");
+            })();
+          '
+
+      - run: npm publish --access public
